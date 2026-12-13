@@ -2,7 +2,7 @@
   <img src="docs/screenshots/logo.png" alt="OTools" width="88" />
   <h1>OTools</h1>
   <p><strong>一个平台，替代一整排商业软件。</strong></p>
-  <p>免费开源的桌面版小程序平台 —— 把办公套件、创意设计、开发运维装进同一个工作台，一次装齐 60+ 生产力工具。</p>
+  <p>免费开源的桌面版小程序平台 —— 把办公套件、创意设计、开发运维装进同一个工作台，一次装齐 100+ 生产力工具。</p>
   <p>
     <a href="https://otools.lingyun.net">官网</a> ·
     <a href="https://otools.lingyun.net/guide/overview">使用文档</a> ·
