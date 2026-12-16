@@ -134,6 +134,28 @@ class SyncPluginMarketTests(unittest.TestCase):
         # categories 含 hot / featured 等运营标签，交由后端按 official 合并，不能整体覆盖
         self.assertNotIn("categories", payload)
 
+    def test_build_payload_reports_declared_extensions(self) -> None:
+        """plugin.json 声明的扩展名要上报市场：扁平串供检索，原始 JSON 供客户端展示。"""
+        manifest = json.loads((make_plugin() / "plugin.json").read_text(encoding="utf-8"))
+        manifest["fileAssociations"] = [
+            {"ext": ".MP4", "desc": "MPEG-4 视频", "mime": "video/mp4"},
+            {"ext": "mov", "desc": "QuickTime", "mime": "video/quicktime", "default": True},
+            {"ext": " MP4 ", "desc": "重复项"},
+            {"desc": "无 ext，应忽略"},
+        ]
+        payload = module.build_payload(manifest, "otools-uniplayer", "0.1.0", "logo", "pkg", True)
+        self.assertEqual(payload["extensions"], "mp4,mov")
+        associations = json.loads(payload["fileAssociations"])
+        self.assertEqual(len(associations), 4, "原始声明原样带过去，由客户端自行归一化")
+        self.assertTrue(associations[1]["default"])
+
+    def test_build_payload_omits_extensions_when_undeclared(self) -> None:
+        """没声明 fileAssociations 的插件不应带空字段，避免清掉后台已有数据。"""
+        manifest = json.loads((make_plugin() / "plugin.json").read_text(encoding="utf-8"))
+        payload = module.build_payload(manifest, "otools-git", "0.1.0", "logo", "pkg", True)
+        self.assertNotIn("extensions", payload)
+        self.assertNotIn("fileAssociations", payload)
+
     def test_build_payload_keeps_declared_screenshots(self) -> None:
         manifest = json.loads((make_plugin() / "plugin.json").read_text(encoding="utf-8"))
         manifest["screenshots"] = ["https://a.png"]

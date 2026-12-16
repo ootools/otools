@@ -108,6 +108,27 @@ def compact(payload: dict) -> dict:
     return result
 
 
+def build_extension_fields(manifest: dict) -> tuple[str, str]:
+    """把 plugin.json 的 fileAssociations 收敛成市场可检索的两个字段。
+
+    - ``extensions``：小写、无点、逗号分隔，后端用它做按扩展名检索；
+    - ``fileAssociations``：原始声明的 JSON 串，便于客户端拿到 desc/mime/default。
+
+    插件未声明时返回两个空串，``compact()`` 会剥掉，避免覆盖后台已有数据。
+    """
+    associations = manifest.get("fileAssociations")
+    if not isinstance(associations, list) or not associations:
+        return "", ""
+    exts: list[str] = []
+    for association in associations:
+        if not isinstance(association, dict):
+            continue
+        raw = str(association.get("ext") or "").strip().lstrip(".").strip().lower()
+        if raw and raw not in exts:
+            exts.append(raw)
+    return ",".join(exts), json.dumps(associations, ensure_ascii=False)
+
+
 def build_payload(
     manifest: dict,
     packid: str,
@@ -140,6 +161,7 @@ def build_payload(
     - 0：仅合包模式，必须不传 ``platforms``；显式写 0 用于从分平台模式
       回退时清除库里残留的 packageMode=1（不写会被后端保留旧值）。
     """
+    extensions, file_associations = build_extension_fields(manifest)
     platforms = list(platforms or [])
     if package_mode == 1 and not platforms:
         fail("--package-mode 1 需要至少传入一个 --platform（分平台模式必须提供平台包地址）")
@@ -162,6 +184,8 @@ def build_payload(
         "logo": logo_url,
         "entry": str(manifest.get("entry") or "").strip(),
         "screenshots": manifest.get("screenshots") or [],
+        "extensions": extensions,
+        "fileAssociations": file_associations,
         "packageUrl": package_url,
         "official": official,
         "supportMacos": True,
