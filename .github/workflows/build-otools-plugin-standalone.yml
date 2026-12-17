@@ -51,7 +51,6 @@ on:
           - otools-git
           - otools-http
           - otools-idphoto
-          - otools-imgup
           - otools-mac-helper
           - otools-markdown
           - otools-mqtt
