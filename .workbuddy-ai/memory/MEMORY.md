@@ -11,3 +11,4 @@
 - 目标形态：插件窗口可直接承载 `NSView/SKView` 等原生视图；WebView 只是另一种 View provider，不再是高交互桌面层的唯一实现。
 - 第一版建议 macOS native-only：插件 native cdylib 提供 NSView，宿主管理 NSWindow/NSPanel、层级、Space、点击穿透与生命周期；Panel/Settings 可暂留 WebView。
 - 所有原生视图操作必须限定主线程；插件 native 库重载/卸载前必须先关闭其视图窗口。
+- Swift provider 支持进程内换库的前提：每次构建用内容哈希生成唯一 Swift module name（Swift/ObjC 类名随模块隔离），shutdown 确认停机并停止本 generation 的后台工作，旧映像保留；内容相同的库复用同一缓存路径，避免重复注册类。SnowTale 已按此实现。
