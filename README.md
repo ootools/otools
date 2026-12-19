@@ -166,3 +166,14 @@ OTools 是一款**桌面版小程序平台**：宿主负责窗口、Tabs 多任�
 ## 关于本仓库
 
 本仓库存放 OTools 宿主与插件的**发布工程**（GitHub Actions 工作流与构建辅助脚本），不存放产品业务源码；产品与各插件源码在上面的链接中。维护者需要的发布流程、tag 约定、签名与插件市场同步说明见 [PUBLISH.md](PUBLISH.md)。
+
+### 插件市场后端（xycloud）
+
+插件市场的服务端（发布/列表/上下架接口、`xy_otools_plugin*` 表）在独立的 xystack 仓库，不在本仓库：
+
+- 仓库：`git@github.com:starideas/xystack.git`（多子项目仓库）
+- 后端目录：`back-end/xycloud`（相对本仓库根约为 `../../xystack/back-end/xycloud`）
+- 插件市场代码：`app/_app/otools/`（controller/Plugin.php、service/Publisher.php、install/ 迁移）
+- 提交时在该仓库根显式指定路径 `git add back-end/xycloud/...`，不要用 `git add -A`。
+- 接口：`POST /api/v1/otools/plugin/publish`（发布）、`GET .../plugin/lists`（列表）、`POST .../plugin/unpublish`（下架）。
+
