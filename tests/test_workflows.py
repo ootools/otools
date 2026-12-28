@@ -17,6 +17,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,17 @@ RELEASE_ACTION = "softprops/action-gh-release"
 
 # 一个步骤的起始行：缩进后的 `- name:` / `- uses:` / `- run:` …
 STEP_START = re.compile(r"^\s*-\s+(name|uses|run|if|id|with|env|shell|working-directory):")
+
+
+def bash_command():
+    # System32/bash.exe invokes WSL, which cannot run these Windows-native test fixtures.
+    if os.name == "nt":
+        git = shutil.which("git")
+        if git:
+            git_bash = Path(git).resolve().parents[1] / "bin/bash.exe"
+            if git_bash.is_file():
+                return str(git_bash)
+    return shutil.which("bash") or "bash"
 
 
 def split_steps(text: str):
@@ -113,6 +125,68 @@ class HostWorkflowMakeLatestTests(unittest.TestCase):
                 step,
                 f"{path.name} 的宿主发布禁用了 make_latest，会导致更新端点失效:\n{step}",
             )
+
+
+class FixedMacosSigningWorkflowTests(unittest.TestCase):
+    @staticmethod
+    def workflow(filename):
+        return (WORKFLOW_DIR / filename).read_text(encoding="utf-8")
+
+    def test_host_checks_helper_in_signed_app_before_any_macos_artifact_upload(self):
+        workflow = self.workflow("build-otools.yml")
+        prepare = next(step for step in split_steps(workflow) if "name: Prepare fixed macOS code-signing identity" in step)
+        verify = next(step for step in split_steps(workflow) if "name: Verify macOS fixed code signature" in step)
+        self.assertIn("bash scripts/macos-release-signing.sh prepare", prepare)
+        self.assertIn("tauri.macos.conf.json", verify)
+        self.assertIn('bash ../scripts/macos-release-signing.sh verify "$app" net.lingyun.otools "$has_helper"', verify)
+        self.assertLess(workflow.index(verify), workflow.index("name: Stage macOS release assets by architecture"))
+        self.assertIn("bash scripts/macos-release-signing.sh cleanup", workflow)
+
+    def test_only_macos_standalone_builds_with_the_helper_import_the_fixed_identity(self):
+        workflow = self.workflow("build-otools-plugin-standalone.yml")
+        prepare = next(step for step in split_steps(workflow) if "name: Prepare fixed macOS code-signing identity" in step)
+        verify = next(step for step in split_steps(workflow) if "name: Verify macOS fixed code signature" in step)
+        for step in (prepare, verify):
+            self.assertIn("matrix.platform == 'macos' && needs.discover.outputs.has_computer_helper == 'true'", step)
+        self.assertIn("'Helpers/otools-computer-helper.app'", workflow)
+        self.assertIn("&& 'release' || 'plugin-standalone'", workflow)
+        self.assertIn("bash publish/scripts/macos-release-signing.sh prepare", prepare)
+        self.assertIn('bash ../publish/scripts/macos-release-signing.sh verify "$app" "$BUNDLE_IDENTIFIER" true', verify)
+        self.assertLess(workflow.index(verify), workflow.index("name: Upload installers to versioned tag"))
+        self.assertIn("bash publish/scripts/macos-release-signing.sh cleanup", workflow)
+
+    def test_declared_or_present_helper_must_pass_its_own_certificate_check(self):
+        script = WORKFLOW_DIR.parents[1] / "scripts/macos-release-signing.sh"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            app = root / "OTools Remote.app"
+            helper = app / "Contents/Helpers/otools-computer-helper.app"
+            app.mkdir()
+            verify = [bash_command(), script.as_posix(), "verify", app.name, "net.lingyun.otools.remote"]
+            stub = root / "codesign"
+            stub.write_bytes(b'#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> checks\n[[ "${!#}" != *otools-computer-helper.app || "$REJECT_HELPER" != yes ]]\n')
+            stub.chmod(0o755)
+            env = {**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"]}
+            def check(declared, reject="no"):
+                return subprocess.run([*verify, declared], cwd=root, capture_output=True, env={**env, "REJECT_HELPER": reject}).returncode
+            self.assertEqual(check("false"), 0)  # older host tags
+            self.assertNotEqual(check("true"), 0)  # declared but missing
+            helper.mkdir(parents=True)
+            self.assertNotEqual(check("true", "yes"), 0)
+            self.assertNotEqual(check("false", "yes"), 0)  # present even if not declared
+            self.assertEqual(check("true"), 0)
+            commands = (root / "checks").read_text(encoding="utf-8")
+            for identifier in ("net.lingyun.otools.remote", "net.lingyun.otools.computer-helper"):
+                self.assertIn(f'-R=identifier "{identifier}" and certificate leaf = H"71C8B1834490583C9B173EF124BA955D060C811E"', commands)
+
+    def test_shared_signing_script_pins_the_exact_certificate(self):
+        script = (WORKFLOW_DIR.parents[1] / "scripts/macos-release-signing.sh").read_text(encoding="utf-8")
+        self.assertIn("71C8B1834490583C9B173EF124BA955D060C811E", script)
+        self.assertIn("c87df475854b7f0760f29efa1ebca2cbcf5cb9d8af3531d13299a2ef06c6904b", script)
+        self.assertIn("openssl x509 -outform DER", script)
+        self.assertIn("APPLE_SIGNING_IDENTITY=", script)
+        self.assertIn("Contents/Helpers/otools-computer-helper.app", script)
+        self.assertIn("certificate leaf =", script)
 
 
 class HostIntelRecoveryWorkflowTests(unittest.TestCase):
@@ -210,7 +284,7 @@ class HostFormalMacosX64ReleaseTests(unittest.TestCase):
 
     def expression(self, text, build_platform, matrix_platform=""):
         # Evaluate only the equalities/booleans used in these workflow fields.
-        source = """
+        source = r"""
 const vm = require('node:vm');
 let expression = process.argv[1].replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
 let result = vm.runInNewContext(expression, {
@@ -281,15 +355,19 @@ console.log(JSON.stringify(result));
                 root = Path(temp)
                 stub = root / "bin/python3"
                 stub.parent.mkdir()
-                stub.write_text("#!/usr/bin/env python\nimport json, os, sys\njson.dump({'args': sys.argv[1:], 'env': {key: os.environ.get(key) for key in ['CARGO_PROFILE_RELEASE_OPT_LEVEL','CARGO_PROFILE_RELEASE_LTO','CARGO_PROFILE_RELEASE_CODEGEN_UNITS','CARGO_BUILD_JOBS','OPENSSL_NO_VENDOR','CC_x86_64_apple_darwin','CXX_x86_64_apple_darwin']}}, open('command.json','w'))\n")
-                # Use this test interpreter, not any command from the user's PATH.
-                stub.write_text(stub.read_text().replace("#!/usr/bin/env python", "#!" + sys.executable))
+                recorder = root / "record.py"
+                recorder.write_text("import json, os, sys\njson.dump({'args': sys.argv[1:], 'env': {key: os.environ.get(key) for key in ['CARGO_PROFILE_RELEASE_OPT_LEVEL','CARGO_PROFILE_RELEASE_LTO','CARGO_PROFILE_RELEASE_CODEGEN_UNITS','CARGO_BUILD_JOBS','OPENSSL_NO_VENDOR','CC_x86_64_apple_darwin','CXX_x86_64_apple_darwin','APPLE_SIGNING_IDENTITY']}}, open('command.json','w'))\n", encoding="utf-8")
+                # A Windows Python path is not a portable shebang for Git Bash.
+                stub.write_bytes(b'#!/usr/bin/env bash\nexec "$TEST_PYTHON" ./record.py "$@"\n')
                 stub.chmod(0o755)
                 rendered = script.replace("${{ matrix.platform }}", "macos-x64-cross").replace("${{ github.event.inputs.build_platform }}", input_value)
-                subprocess.run(["bash", "-c", rendered], cwd=root, env={**os.environ, "PATH": str(stub.parent) + os.pathsep + os.environ["PATH"]}, check=True, capture_output=True, text=True)
+                fingerprint = "71C8B1834490583C9B173EF124BA955D060C811E"
+                env = {**os.environ, "PATH": str(stub.parent) + os.pathsep + os.environ["PATH"],
+                       "TEST_PYTHON": Path(sys.executable).as_posix(), "APPLE_SIGNING_IDENTITY": fingerprint}
+                subprocess.run([bash_command(), "-c", rendered], cwd=root, env=env, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
                 command = json.loads((root / "command.json").read_text())
                 self.assertEqual(command["args"], ["scripts/ci-build-diagnostics.py", "--output-dir", "build-diagnostics", "--interval", "30", "--timeout", timeout, "--", "pnpm", "tauri:build", "--target", "x86_64-apple-darwin", "--verbose", "--", "--timings", "--verbose", "--config", "profile.release.package.OTools.opt-level=1"])
-                self.assertEqual(command["env"], {"CARGO_PROFILE_RELEASE_OPT_LEVEL":"2", "CARGO_PROFILE_RELEASE_LTO":"off", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS":"16", "CARGO_BUILD_JOBS":"1", "OPENSSL_NO_VENDOR":"0", "CC_x86_64_apple_darwin":"clang", "CXX_x86_64_apple_darwin":"clang++"})
+                self.assertEqual(command["env"], {"CARGO_PROFILE_RELEASE_OPT_LEVEL":"2", "CARGO_PROFILE_RELEASE_LTO":"off", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS":"16", "CARGO_BUILD_JOBS":"1", "OPENSSL_NO_VENDOR":"0", "CC_x86_64_apple_darwin":"clang", "CXX_x86_64_apple_darwin":"clang++", "APPLE_SIGNING_IDENTITY": fingerprint})
 
     def test_formal_intel_manifest_has_release_urls_even_on_an_arm_runner(self):
         for input_value in ("all", ""):

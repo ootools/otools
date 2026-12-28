@@ -26,6 +26,15 @@ Windows 宿主构建在该步骤内使用 `opt-level=2`、`LTO=off`、16 个 cod
 和单 Cargo 作业，降低 LLVM 内存峰值；保留 `debug=1` 的 PDB 诊断符号，
 不影响其它平台或插件发布工作流。macOS Intel 对持续代码生成/链接停滞采用同类构建参数，并仅把 OTools 宿主 crate 的优化等级降为 1（依赖维持 2）；Apple Silicon 维持原配置。
 
+## macOS 宿主和 Computer Helper 签名
+
+宿主、`otools-remote` 和 `remotecrl` 独立应用中的 `Contents/Helpers/otools-computer-helper.app` 必须和外层应用使用同一张 **OTools macOS Code Signing** 证书。源文件是 `D:\Repos\xyito\config\otools\otools-macos-code-signing.p12`，不是 updater 的签名私钥。不要将 P12、密码或其 Base64 放进仓库、日志或安装包。
+
+- 发布仓 `release` 环境使用 `OTOOLS_MACOS_SIGNING_P12_BASE64` 和 `OTOOLS_MACOS_SIGNING_P12_PASSWORD`。`scripts/macos-release-signing.sh prepare` 导入临时钥匙串，核对证书的 SHA-256 后将对应的公钥证书指纹传给 Tauri 和 helper；不再靠名称选择证书。签名失败时停止，不退回 `-`。
+- 构建后、上传前分别检查应用和内嵌 helper 的标识、签名及证书。旧源码标签没有声明且未包含 helper 时只验宿主。临时钥匙串由 `always()` 步骤清理。`.oplg` 插件库签名和 updater 的 `.sig` 是独立流程。
+- 在 Mac 上本地构建时，先通过钥匙串访问导入同一份 P12（不要把密码写到命令行）。在源码仓运行 `pnpm tauri:build`；仅 `tauri dev` 的未打包调试 helper 允许临时签名。可在发布仓执行 `bash scripts/macos-release-signing.sh verify "/path/to/OTools.app" net.lingyun.otools true` 复查应用。两个独立应用分别使用 `net.lingyun.otools.remote` 和 `net.lingyun.otools.remotecrl`。
+- 换证须同步更新发布脚本、源码仓打包脚本、宿主和两份生成的独立应用配置、Rust 运行时证书指纹与对应测试。自签名不等于 Apple 公证。
+
 ## 插件独立 APP 发布流程（`build-otools-plugin-standalone.yml`）
 
 把某个插件打成可独立安装运行的桌面应用（与宿主同源，但只带该插件的功能）。

@@ -82,6 +82,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       display_name: ${{ steps.meta.outputs.display_name }}
       identifier: ${{ steps.meta.outputs.identifier }}
+      has_computer_helper: ${{ steps.meta.outputs.has_computer_helper }}
       product_name: ${{ steps.meta.outputs.product_name }}
       app_dir: ${{ steps.meta.outputs.app_dir }}
       artifact_tag: ${{ steps.meta.outputs.artifact_tag }}
@@ -147,6 +148,7 @@ jobs:
           write('version', version);
           write('display_name', String(manifest.displayName || packid).trim());
           write('identifier', String(conf.identifier || '').trim());
+          write('has_computer_helper', Boolean(conf.bundle?.macOS?.files?.['Helpers/otools-computer-helper.app']));
           write('product_name', String(conf.productName || packid).trim());
           write('app_dir', appDir);
           // 安装包放版本化 tag，更新清单放固定 tag（见文件头说明）
@@ -158,6 +160,8 @@ jobs:
 
   build-app:
     needs: discover
+    environment:
+      name: ${{ matrix.platform == 'macos' && needs.discover.outputs.has_computer_helper == 'true' && 'release' || 'plugin-standalone' }}
     permissions:
       contents: write
     strategy:
@@ -316,6 +320,14 @@ jobs:
           fi
           ls -la dist
 
+      - name: Prepare fixed macOS code-signing identity
+        if: matrix.platform == 'macos' && needs.discover.outputs.has_computer_helper == 'true'
+        shell: bash
+        env:
+          OTOOLS_MACOS_SIGNING_P12_BASE64: ${{ secrets.OTOOLS_MACOS_SIGNING_P12_BASE64 }}
+          OTOOLS_MACOS_SIGNING_P12_PASSWORD: ${{ secrets.OTOOLS_MACOS_SIGNING_P12_PASSWORD }}
+        run: bash publish/scripts/macos-release-signing.sh prepare
+
       # 先构建前端（frontendDist 指向 ../dist，不存在会导致 generate_context! 编译期报错），
       # 再以 app 目录为工程根构建 APP。macOS 上会顺带造一个简化 DMG。
       #
@@ -332,6 +344,22 @@ jobs:
           node scripts/build-plugin-app-tauri.mjs \
             --plugin "plugins/${{ inputs.plugin_dir }}" \
             --bundles "${{ matrix.bundles }}"
+
+      - name: Verify macOS fixed code signature
+        if: matrix.platform == 'macos' && needs.discover.outputs.has_computer_helper == 'true'
+        shell: bash
+        working-directory: OTools
+        env:
+          BUNDLE_IDENTIFIER: ${{ needs.discover.outputs.identifier }}
+          PRODUCT_NAME: ${{ needs.discover.outputs.product_name }}
+        run: |
+          app="target/release/bundle/macos/$PRODUCT_NAME.app"
+          bash ../publish/scripts/macos-release-signing.sh verify "$app" "$BUNDLE_IDENTIFIER" true
+
+      - name: Cleanup macOS signing keychain
+        if: always() && matrix.platform == 'macos' && needs.discover.outputs.has_computer_helper == 'true'
+        shell: bash
+        run: bash publish/scripts/macos-release-signing.sh cleanup
 
       - name: Upload installers to versioned tag
         uses: softprops/action-gh-release@v2
